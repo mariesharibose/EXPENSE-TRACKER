@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Expense Splitter - Local Test</title>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        max-width: 800px;
+        margin: 0 auto;
+        padding: 20px;
+        background: #f5f5f5;
+      }
+      .container {
+        background: white;
+        padding: 20px;
+        border-radius: 8px;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+      }
+      h1 { color: #3b82f6; text-align: center; }
+      .section { margin: 20px 0; padding: 15px; border: 1px solid #e5e7eb; border-radius: 6px; }
+      input, select, button { padding: 8px; margin: 5px; border: 1px solid #d1d5db; border-radius: 4px; }
+      button { background: #3b82f6; color: white; cursor: pointer; }
+      button:hover { background: #2563eb; }
+      .participant, .expense { padding: 10px; margin: 5px 0; background: #f9fafb; border-radius: 4px; }
+      .settlement { background: #ecfdf5; border: 1px solid #10b981; }
+      .error { color: #ef4444; }
+      .success { color: #10b981; }
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <h1>💰 Expense Splitter</h1>
+      
+      <div class="section">
+        <h3>Add Participants</h3>
+        <input type="text" id="participantName" placeholder="Enter name">
+        <button onclick="addParticipant()">Add Participant</button>
+        <div id="participantsList"></div>
+      </div>
+
+      <div class="section">
+        <h3>Add Expense</h3>
+        <input type="text" id="expenseDesc" placeholder="Description">
+        <input type="number" id="expenseAmount" placeholder="Amount" step="0.01">
+        <select id="paidBy"></select>
+        <div>
+          <label>Split between:</label>
+          <div id="splitBetween"></div>
+        </div>
+        <button onclick="addExpense()">Add Expense</button>
+        <div id="expensesList"></div>
+      </div>
+
+      <div class="section settlement">
+        <h3>Settlement Summary</h3>
+        <div id="settlement"></div>
+      </div>
+    </div>
+
+    <script>
+      let participants = [];
+      let expenses = [];
+
+      function addParticipant() {
+        const name = document.getElementById('participantName').value.trim();
+        if (name && !participants.includes(name)) {
+          participants.push(name);
+          document.getElementById('participantName').value = '';
+          updateUI();
+        }
+      }
+
+      function removeParticipant(name) {
+        participants = participants.filter(p => p !== name);
+        expenses = expenses.filter(e => e.paidBy !== name && !e.splitBetween.includes(name));
+        updateUI();
+      }
+
+      function addExpense() {
+        const desc = document.getElementById('expenseDesc').value.trim();
+        const amount = parseFloat(document.getElementById('expenseAmount').value);
+        const paidBy = document.getElementById('paidBy').value;
+        const splitBetween = Array.from(document.querySelectorAll('#splitBetween input:checked')).map(cb => cb.value);
+
+        if (desc && amount > 0 && paidBy && splitBetween.length > 0) {
+          expenses.push({ desc, amount, paidBy, splitBetween });
+          document.getElementById('expenseDesc').value = '';
+          document.getElementById('expenseAmount').value = '';
+          updateUI();
+        }
+      }
+
+      function removeExpense(index) {
+        expenses.splice(index, 1);
+        updateUI();
+      }
+
+      function calculateSettlement() {
+        const balances = {};
+        participants.forEach(p => balances[p] = 0);
+
+        expenses.forEach(expense => {
+          const share = expense.amount / expense.splitBetween.length;
+          balances[expense.paidBy] += expense.amount;
+          expense.splitBetween.forEach(person => {
+            balances[person] -= share;
+          });
+        });
+
+        return balances;
+      }
+
+      function updateUI() {
+        // Update participants list
+        document.getElementById('participantsList').innerHTML = participants.map(p => 
+          `<div class="participant">${p} <button onclick="removeParticipant('${p}')">Remove</button></div>`
+        ).join('');
+
+        // Update paid by dropdown
+        document.getElementById('paidBy').innerHTML = '<option value="">Select who paid</option>' + 
+          participants.map(p => `<option value="${p}">${p}</option>`).join('');
+
+        // Update split between checkboxes
+        document.getElementById('splitBetween').innerHTML = participants.map(p => 
+          `<label><input type="checkbox" value="${p}"> ${p}</label>`
+        ).join(' ');
+
+        // Update expenses list
+        document.getElementById('expensesList').innerHTML = expenses.map((e, i) => 
+          `<div class="expense">
+            <strong>${e.desc}</strong> - $${e.amount.toFixed(2)} 
+            (Paid by ${e.paidBy}, split between: ${e.splitBetween.join(', ')})
+            <button onclick="removeExpense(${i})">Remove</button>
+          </div>`
+        ).join('');
+
+        // Update settlement
+        const balances = calculateSettlement();
+        const settlements = [];
+        const creditors = Object.entries(balances).filter(([_, amount]) => amount > 0.01);
+        const debtors = Object.entries(balances).filter(([_, amount]) => amount < -0.01);
+
+        debtors.forEach(([debtor, debt]) => {
+          creditors.forEach(([creditor, credit]) => {
+            if (Math.abs(debt) > 0.01 && credit > 0.01) {
+              const payment = Math.min(Math.abs(debt), credit);
+              settlements.push(`${debtor} owes ${creditor} $${payment.toFixed(2)}`);
+              balances[debtor] += payment;
+              balances[creditor] -= payment;
+            }
+          });
+        });
+
+        document.getElementById('settlement').innerHTML = settlements.length > 0 ? 
+          settlements.map(s => `<div class="success">💸 ${s}</div>`).join('') : 
+          '<div class="success">✅ All settled up!</div>';
+      }
+
+      // Initialize
+      updateUI();
+    </script>
+  </body>
+</html>

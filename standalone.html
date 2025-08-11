@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Expense Splitter</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: {
+                            50: '#eff6ff',
+                            100: '#dbeafe',
+                            200: '#bfdbfe',
+                            300: '#93c5fd',
+                            400: '#60a5fa',
+                            500: '#3b82f6',
+                            600: '#2563eb',
+                            700: '#1d4ed8',
+                            800: '#1e40af',
+                            900: '#1e3a8a',
+                        },
+                    },
+                },
+            },
+        }
+    </script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        .card { @apply bg-white rounded-lg shadow-md p-4 sm:p-6; }
+        .btn-primary { @apply bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed text-white font-medium py-2 px-4 rounded-lg transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2; }
+        .btn-secondary { @apply bg-gray-200 hover:bg-gray-300 disabled:bg-gray-100 disabled:cursor-not-allowed text-gray-800 font-medium py-2 px-4 rounded-lg transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2; }
+        .input-field { @apply w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors duration-200; }
+    </style>
+</head>
+<body class="bg-gray-50">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        // Utility functions
+        const generateId = () => Date.now().toString(36) + Math.random().toString(36).substr(2);
+        const formatCurrency = (amount) => `₹${amount.toFixed(2)}`;
+
+        // Debt calculation functions
+        const calculateNetBalances = (participants, expenses) => {
+            const balances = new Map();
+            
+            participants.forEach(participant => {
+                balances.set(participant.id, 0);
+            });
+
+            const totalExpenses = expenses.reduce((sum, expense) => sum + expense.amount, 0);
+            const perPersonShare = totalExpenses / participants.length;
+
+            const paidAmounts = new Map();
+            participants.forEach(participant => {
+                paidAmounts.set(participant.id, 0);
+            });
+
+            expenses.forEach(expense => {
+                const currentPaid = paidAmounts.get(expense.paidBy) || 0;
+                paidAmounts.set(expense.paidBy, currentPaid + expense.amount);
+            });
+
+            participants.forEach(participant => {
+                const paid = paidAmounts.get(participant.id) || 0;
+                const shouldPay = perPersonShare;
+                balances.set(participant.id, paid - shouldPay);
+            });
+
+            return balances;
+        };
+
+        const calculateSettlements = (participants, expenses) => {
+            if (participants.length === 0 || expenses.length === 0) {
+                return [];
+            }
+
+            const balances = calculateNetBalances(participants, expenses);
+            const settlements = [];
+
+            const creditors = [];
+            const debtors = [];
+
+            participants.forEach(participant => {
+                const balance = balances.get(participant.id) || 0;
+                if (balance > 0.01) {
+                    creditors.push({ id: participant.id, name: participant.name, amount: balance });
+                } else if (balance < -0.01) {
+                    debtors.push({ id: participant.id, name: participant.name, amount: -balance });
+                }
+            });
+
+            creditors.sort((a, b) => b.amount - a.amount);
+            debtors.sort((a, b) => b.amount - a.amount);
+
+            let creditorIndex = 0;
+            let debtorIndex = 0;
+
+            while (creditorIndex < creditors.length && debtorIndex < debtors.length) {
+                const creditor = creditors[creditorIndex];
+                const debtor = debtors[debtorIndex];
+
+                const settlementAmount = Math.min(creditor.amount, debtor.amount);
+
+                if (settlementAmount > 0.01) {
+                    settlements.push({
+                        from: debtor.name,
+                        to: creditor.name,
+                        amount: Math.round(settlementAmount * 100) / 100
+                    });
+                }
+
+                creditor.amount -= settlementAmount;
+                debtor.amount -= settlementAmount;
+
+                if (creditor.amount <= 0.01) {
+                    creditorIndex++;
+                }
+                if (debtor.amount <= 0.01) {
+                    debtorIndex++;
+                }
+            }
+
+            return settlements;
+        };
+
+        // localStorage functions
+        const saveToLocalStorage = (state) => {
+            try {
+                localStorage.setItem('expense-splitter-data', JSON.stringify(state));
+            } catch (error) {
+                console.error('Failed to save to localStorage:', error);
+            }
+        };
+
+        const loadFromLocalStorage = () => {
+            try {
+                const data = localStorage.getItem('expense-splitter-data');
+                if (data) {
+                    const state = JSON.parse(data);
+                    if (state.expenses) {
+                        state.expenses = state.expenses.map(expense => ({
+                            ...expense,
+                            createdAt: new Date(expense.createdAt)
+                        }));
+                    }
+                    return state;
+                }
+            } catch (error) {
+                console.error('Failed to load from localStorage:', error);
+            }
+            return null;
+        };
+
+        // Components
+        const ParticipantManager = ({ participants, onAddParticipant, onRemoveParticipant }) => {
+            const [newParticipantName, setNewParticipantName] = useState('');
+            const [error, setError] = useState(null);
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                
+                const trimmedName = newParticipantName.trim();
+                if (!trimmedName) {
+                    setError('Name cannot be empty');
+                    return;
+                }
+                
+                if (participants.some(p => p.name === trimmedName)) {
+                    setError('This name already exists');
+                    return;
+                }
+
+                onAddParticipant({
+                    id: generateId(),
+                    name: trimmedName
+                });
+                
+                setNewParticipantName('');
+                setError(null);
+            };
+
+            return (
+                <div className="card">
+                    <h2 className="text-xl font-semibold text-gray-800 mb-4">
+                        Participants ({participants.length})
+                    </h2>
+                    
+                    <form onSubmit={handleSubmit} className="mb-6">
+                        <div className="flex flex-col sm:flex-row gap-3">
+                            <div className="flex-1">
+                                <input
+                                    type="text"
+                                    value={newParticipantName}
+                                    onChange={(e) => {
+                                        setNewParticipantName(e.target.value);
+                                        if (error) setError(null);
+                                    }}
+                                    placeholder="Enter participant name"
+                                    className={`input-field ${error ? 'border-red-500' : ''}`}
+                                />
+                                {error && <p className="text-red-600 text-sm mt-1">{error}</p>}
+                            </div>
+                            <button type="submit" className="btn-primary whitespace-nowrap">
+                                Add Participant
+                            </button>
+                        </div>
+                    </form>
+
+                    {participants.length === 0 ? (
+                        <div className="text-center py-8 text-gray-500">
+                            <div className="text-4xl mb-2">👥</div>
+                            <p>No participants added yet</p>
+                        </div>
+                    ) : (
+                        <div className="space-y-2">
+                            {participants.map((participant) => (
+                                <div key={participant.id} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                                    <div className="flex items-center space-x-3">
+                                        <div className="w-8 h-8 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center font-medium">
+                                            {participant.name.charAt(0).toUpperCase()}
+                                        </div>
+                                        <span className="font-medium text-gray-800">{participant.name}</span>
+                                    </div>
+                                    <button
+                                        onClick={() => onRemoveParticipant(participant.id)}
+                                        className="text-red-600 hover:text-red-800 p-1 rounded"
+                                        disabled={participants.length === 1}
+                                    >
+                                        ✕
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const ExpenseForm = ({ participants, onAddExpense }) => {
+            const [description, setDescription] = useState('');
+            const [amount, setAmount] = useState('');
+            const [paidBy, setPaidBy] = useState('');
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                
+                if (!description.trim() || !amount || !paidBy) return;
+
+                onAddExpense({
+                    id: generateId(),
+                    description: description.trim(),
+                    amount: parseFloat(amount),
+                    paidBy,
+                    createdAt: new Date()
+                });
+
+                setDescription('');
+                setAmount('');
+                setPaidBy('');
+            };
+
+            if (participants.length < 2) {
+                return (
+                    <div className="card">
+                        <h2 className="text-xl font-semibold text-gray-800 mb-4">Add Expense</h2>
+                        <div className="text-center py-8 text-gray-500">
+                            <div className="text-4xl mb-2">💰</div>
+                            <p>Add at least 2 participants to start recording expenses</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="card">
+                    <h2 className="text-xl font-semibold text-gray-800 mb-4">Add Expense</h2>
+                    
+                    <form onSubmit={handleSubmit} className="space-y-4">
+                        <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">Description</label>
+                            <input
+                                type="text"
+                                value={description}
+                                onChange={(e) => setDescription(e.target.value)}
+                                placeholder="e.g., Dinner at restaurant"
+                                className="input-field"
+                            />
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Amount (₹)</label>
+                                <input
+                                    type="number"
+                                    value={amount}
+                                    onChange={(e) => setAmount(e.target.value)}
+                                    placeholder="0.00"
+                                    step="0.01"
+                                    min="0"
+                                    className="input-field"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-1">Paid by</label>
+                                <select
+                                    value={paidBy}
+                                    onChange={(e) => setPaidBy(e.target.value)}
+                                    className="input-field"
+                                >
+                                    <option value="">Select participant</option>
+                                    {participants.map((participant) => (
+                                        <option key={participant.id} value={participant.id}>
+                                            {participant.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+                        </div>
+
+                        <button type="submit" className="btn-primary w-full">
+                            Add Expense
+                        </button>
+                    </form>
+                </div>
+            );
+        };
+
+        const ExpenseList = ({ expenses, participants, onDeleteExpense }) => {
+            const getParticipantName = (participantId) => {
+                const participant = participants.find(p => p.id === participantId);
+                return participant ? participant.name : 'Unknown';
+            };
+
+            const totalAmount = expenses.reduce((sum, expense) => sum + expense.amount, 0);
+
+            if (expenses.length === 0) {
+                return (
+                    <div className="card">
+                        <h2 className="text-xl font-semibold text-gray-800 mb-4">Expenses</h2>
+                        <div className="text-center py-8 text-gray-500">
+                            <div className="text-4xl mb-2">📝</div>
+                            <p>No expenses recorded yet</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="card">
+                    <div className="flex justify-between items-center mb-4">
+                        <h2 className="text-xl font-semibold text-gray-800">Expenses ({expenses.length})</h2>
+                        <div className="text-lg font-semibold text-blue-600">
+                            Total: {formatCurrency(totalAmount)}
+                        </div>
+                    </div>
+
+                    <div className="space-y-3">
+                        {expenses.map((expense) => (
+                            <div key={expense.id} className="border border-gray-200 rounded-lg p-4">
+                                <div className="flex justify-between items-start">
+                                    <div className="flex-1">
+                                        <h3 className="font-medium text-gray-900">{expense.description}</h3>
+                                        <p className="text-sm text-gray-600 mt-1">
+                                            Paid by: <span className="font-medium">{getParticipantName(expense.paidBy)}</span>
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center space-x-3">
+                                        <span className="text-lg font-semibold">{formatCurrency(expense.amount)}</span>
+                                        <button
+                                            onClick={() => onDeleteExpense(expense.id)}
+                                            className="text-red-600 hover:text-red-800"
+                                        >
+                                            🗑️
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        const SettlementDisplay = ({ participants, expenses }) => {
+            const settlements = calculateSettlements(participants, expenses);
+
+            if (participants.length < 2 || expenses.length === 0) {
+                return (
+                    <div className="card">
+                        <h2 className="text-xl font-semibold text-gray-800 mb-4">Settlement</h2>
+                        <div className="text-center py-8 text-gray-500">
+                            <div className="text-4xl mb-2">⚖️</div>
+                            <p>Add participants and expenses to see settlement</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (settlements.length === 0) {
+                return (
+                    <div className="card">
+                        <h2 className="text-xl font-semibold text-gray-800 mb-4">Settlement</h2>
+                        <div className="text-center py-8 text-green-600">
+                            <div className="text-4xl mb-2">✅</div>
+                            <p className="font-medium">All settled!</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="card">
+                    <h2 className="text-xl font-semibold text-gray-800 mb-4">Settlement</h2>
+
+                    <div className="space-y-3">
+                        {settlements.map((settlement, index) => (
+                            <div key={index} className="flex items-center justify-between p-4 bg-gradient-to-r from-orange-50 to-red-50 border border-orange-200 rounded-lg">
+                                <div className="flex items-center space-x-3">
+                                    <span className="font-medium">{settlement.from}</span>
+                                    <span>→</span>
+                                    <span className="font-medium">{settlement.to}</span>
+                                </div>
+                                <div className="text-lg font-bold text-red-600">
+                                    {formatCurrency(settlement.amount)}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="mt-4 text-center text-sm text-gray-600">
+                        {settlements.length} transaction{settlements.length !== 1 ? 's' : ''} needed to settle all debts
+                    </div>
+                </div>
+            );
+        };
+
+        // Main App Component
+        const App = () => {
+            const [participants, setParticipants] = useState([]);
+            const [expenses, setExpenses] = useState([]);
+            const [activeTab, setActiveTab] = useState('participants');
+
+            useEffect(() => {
+                const savedData = loadFromLocalStorage();
+                if (savedData) {
+                    setParticipants(savedData.participants || []);
+                    setExpenses(savedData.expenses || []);
+                }
+            }, []);
+
+            useEffect(() => {
+                saveToLocalStorage({ participants, expenses });
+            }, [participants, expenses]);
+
+            const handleAddParticipant = (participant) => {
+                setParticipants(prev => [...prev, participant]);
+            };
+
+            const handleRemoveParticipant = (participantId) => {
+                setParticipants(prev => prev.filter(p => p.id !== participantId));
+                setExpenses(prev => prev.filter(e => e.paidBy !== participantId));
+            };
+
+            const handleAddExpense = (expense) => {
+                setExpenses(prev => [...prev, expense]);
+            };
+
+            const handleDeleteExpense = (expenseId) => {
+                setExpenses(prev => prev.filter(e => e.id !== expenseId));
+            };
+
+            const tabs = [
+                { id: 'participants', label: 'Participants', icon: '👥' },
+                { id: 'expenses', label: 'Expenses', icon: '💰' },
+                { id: 'settlement', label: 'Settlement', icon: '⚖️' },
+            ];
+
+            return (
+                <div className="min-h-screen bg-gray-50">
+                    <header className="bg-white shadow-sm border-b border-gray-200">
+                        <div className="max-w-4xl mx-auto px-4 py-4">
+                            <h1 className="text-2xl font-bold text-gray-900">Expense Splitter</h1>
+                            <p className="text-sm text-gray-600">Split expenses fairly among friends</p>
+                        </div>
+                    </header>
+
+                    <nav className="bg-white border-b border-gray-200">
+                        <div className="max-w-4xl mx-auto px-4">
+                            <div className="flex space-x-8">
+                                {tabs.map((tab) => (
+                                    <button
+                                        key={tab.id}
+                                        onClick={() => setActiveTab(tab.id)}
+                                        className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${
+                                            activeTab === tab.id
+                                                ? 'border-blue-500 text-blue-600'
+                                                : 'border-transparent text-gray-500 hover:text-gray-700'
+                                        }`}
+                                    >
+                                        <span>{tab.icon}</span>
+                                        <span>{tab.label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </nav>
+
+                    <main className="max-w-4xl mx-auto px-4 py-6">
+                        <div className="space-y-6">
+                            {activeTab === 'participants' && (
+                                <ParticipantManager
+                                    participants={participants}
+                                    onAddParticipant={handleAddParticipant}
+                                    onRemoveParticipant={handleRemoveParticipant}
+                                />
+                            )}
+
+                            {activeTab === 'expenses' && (
+                                <>
+                                    <ExpenseForm
+                                        participants={participants}
+                                        onAddExpense={handleAddExpense}
+                                    />
+                                    <ExpenseList
+                                        expenses={expenses}
+                                        participants={participants}
+                                        onDeleteExpense={handleDeleteExpense}
+                                    />
+                                </>
+                            )}
+
+                            {activeTab === 'settlement' && (
+                                <SettlementDisplay
+                                    participants={participants}
+                                    expenses={expenses}
+                                />
+                            )}
+                        </div>
+                    </main>
+                </div>
+            );
+        };
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
